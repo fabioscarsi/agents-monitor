@@ -211,10 +211,23 @@ declare -a NEW_STATE=()
 declare -a LABELS_ISSUES=() LABELS_DOWN=()
 declare -a DEGRADATIONS=()
 
+# Rows that own a submenu must carry NO action-making attribute (color=, bash=,
+# shell=, href=, refresh=). SwiftBar treats `params.hasAction || params.color`
+# as clickable and overwrites the item's action, which replaces AppKit's
+# submenuAction: — on an in-place menu update the row then shows grayed out with
+# no submenu.
+#
+# Each such row's title must also start with a unique key ending in ':'. SwiftBar's
+# incremental update identifies rows by the title up to the first ':' (else
+# the first word). Without a colon every row's key was its status emoji, so rows
+# were paired by position and an added service turned into a cascade of
+# in-place updates that left new rows without submenus. Labels cannot contain
+# ':', so "<icon> <label>:" is unique; a state change alters the icon and is
+# then a clean remove + insert.
 build_block() {
   local icon="$1" svc="$2" state="$3" detail="$4"
   local block=""
-  block+="${icon} ${svc} — ${state} (${detail}) | color=labelColor"$'\n'
+  block+="${icon} ${svc}: ${state} (${detail})"$'\n'
   block+="-- Restart | bash=\"${HELPER}\" param1=\"restart\" param2=\"${svc}\" refresh=true terminal=false"$'\n'
   block+="-- Hide from monitor | shell=\"/bin/zsh\" param1=\"-c\" param2=\"echo '${svc}' >> '${BLOCKLIST}'\" refresh=true terminal=false"$'\n'
   block+="-- Show details (launchctl print) | shell=\"/bin/zsh\" param1=\"-c\" param2=\"launchctl print '${DOMAIN}/${svc}'; echo; echo '--- press any key ---'; read -k1\" terminal=true"
@@ -224,7 +237,7 @@ build_block() {
 build_brew_block() {
   local icon="$1" name="$2" state="$3"
   local block=""
-  block+="${icon} brew/${name} — ${state} | color=labelColor"$'\n'
+  block+="${icon} brew/${name}: ${state}"$'\n'
   block+="-- Restart | shell=\"/bin/zsh\" param1=\"-c\" param2=\"brew services restart '${name}'\" refresh=true terminal=false"$'\n'
   block+="-- Hide from monitor | shell=\"/bin/zsh\" param1=\"-c\" param2=\"echo 'brew/${name}' >> '${BLOCKLIST}'\" refresh=true terminal=false"$'\n'
   block+="-- Show details (brew services info) | shell=\"/bin/zsh\" param1=\"-c\" param2=\"brew services info '${name}'; echo; echo '--- press any key ---'; read -k1\" terminal=true"
@@ -332,9 +345,41 @@ else
 fi
 
 # --- Helpers ---
+# Never let SwiftBar update a row that owns a submenu in place. When such a
+# row's title or children change but its key (title up to the first ':') stays
+# the same, SwiftBar patches the existing item, and the row can end up grayed
+# out with an unusable submenu until a full rebuild. Seen after a pid change
+# (e.g. degraded -> flapping after a Restart) and when an idle group's members
+# change. So every submenu row carries, just before its ':', an invisible
+# fingerprint of its whole block: any change to the row changes its key, and
+# SwiftBar removes the old row and inserts a fresh one; unchanged rows keep
+# their key and are left alone.
+#
+# zw_fingerprint: stdin -> 16 bits of its CRC, one zero-width character per bit
+# (U+200B for 0, U+200C for 1), written as raw UTF-8 so the locale doesn't matter.
+zw_fingerprint() {
+  local crc out="" i
+  crc="$(cksum)"
+  crc="${crc%% *}"
+  for ((i = 0; i < 16; i++)); do
+    if (( (crc >> i) & 1 )); then out+=$'\xe2\x80\x8c'; else out+=$'\xe2\x80\x8b'; fi
+  done
+  printf '%s' "$out"
+}
+
+# Insert the block's fingerprint before the first ':' of its title line.
+# Labels and brew names cannot contain ':', so that colon ends the key.
+with_fingerprint() {
+  local blk="$1" first rest fp
+  first="${blk%%$'\n'*}"
+  rest="${blk#"$first"}"
+  fp="$(printf '%s' "$blk" | zw_fingerprint)"
+  printf '%s' "${first/:/${fp}:}${rest}"
+}
+
 render_blocks() {
   local -n arr=$1
-  for blk in "${arr[@]}"; do echo "$blk"; done
+  for blk in "${arr[@]}"; do with_fingerprint "$blk"; echo; done
 }
 
 render_blocks_nested() {
@@ -346,8 +391,14 @@ render_blocks_nested() {
       else
         echo "-- ${line}"
       fi
-    done <<< "$blk"
+    done <<< "$(with_fingerprint "$blk")"
   done
+}
+
+# Fingerprint for a group row (e.g. "⚪ idle services"): its children are the
+# nested blocks, so hash exactly what render_blocks_nested will print.
+children_fingerprint() {
+  render_blocks_nested "$1" | zw_fingerprint
 }
 
 # C.5 — Build "Restart all" actions using the helper's restart-many subcommand
@@ -409,7 +460,7 @@ render_blocks BUCKET_DOWN
 render_blocks BUCKET_HEALTHY
 
 if [[ ${#BUCKET_IDLE[@]} -gt 0 ]]; then
-  echo "⚪ ${#BUCKET_IDLE[@]} idle services (loaded, on-demand) | color=labelColor bash=\"/usr/bin/true\" terminal=false"
+  echo "⚪ idle services$(children_fingerprint BUCKET_IDLE): ${#BUCKET_IDLE[@]} (loaded, on-demand)"
   render_blocks_nested BUCKET_IDLE
 fi
 
@@ -420,7 +471,7 @@ if [[ $((${#BREW_ISSUES[@]} + ${#BREW_DOWN[@]} + ${#BREW_HEALTHY[@]} + ${#BREW_I
   render_blocks BREW_DOWN
   render_blocks BREW_HEALTHY
   if [[ ${#BREW_IDLE[@]} -gt 0 ]]; then
-    echo "⚪ ${#BREW_IDLE[@]} idle brew services | color=labelColor bash=\"/usr/bin/true\" terminal=false"
+    echo "⚪ idle brew services$(children_fingerprint BREW_IDLE): ${#BREW_IDLE[@]}"
     render_blocks_nested BREW_IDLE
   fi
 fi
