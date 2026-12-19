@@ -230,7 +230,7 @@ defaults delete com.ameba.SwiftBar
 
 - **No semantic health probes.** The panel reports launchd's view of state. A service can be 🟢 healthy from launchd's perspective but actually broken at the application layer (e.g. an HTTP server that's running but returning 500s on `/health`). For that you'd need a separate per-service probe, which is out of scope for this project.
 - **"Restart all" stops at first failure.** The global "Restart all 🟡 issues" / "Restart all ⚫ down" actions chain commands with `&&`, so the first failed restart halts the chain. Use the per-service Restart in the submenu for best-effort behavior.
-- **No way to UN-collapse the idle group inline.** The `⚪ N idle services` line is a hover-submenu only.
+- **No way to UN-collapse the idle group inline.** The `⚪ idle services: N` line is a hover-submenu only.
 - **`pids.tsv` grows monotonically.** Removed services keep their entries until you `rm ~/.cache/agents-monitor/pids.tsv`. Low impact in practice (a few KB per year for typical fleets).
 - **Tested on Apple Silicon.** The bash shebang detection covers Intel paths too; should work on Intel Macs but isn't validated there. Reports/PRs welcome.
 - **`launchctl print` output format is not formally stable across macOS versions.** Currently tested on macOS 14 and 15; older or newer versions may break the `awk -F'= '` parser.
